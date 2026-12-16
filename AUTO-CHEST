@@ -1,0 +1,383 @@
+-- PHN HUB - Smooth No-Lag Auto Teleport ALL Chest (Title + Toggle Only)
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+
+local LocalPlayer = Players.LocalPlayer
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+local CONFIG = {
+	Enabled = true,
+	TeleportHeightOffset = 2.2, -- Độ cao đặt nhân vật ngay trên rương
+	SmoothArriveTime = 0.09,    -- Thời gian nội suy mịn khi đáp tới rương (giây)
+	SettleDelay = 0.14,         -- Thời gian nghỉ ngắn sau mỗi rương để nhận thưởng
+	RescanInterval = 1.2,       -- Chu kỳ quét lại toàn bộ map (giây) để giảm lag
+	RetryAfter = 8,             -- Sau bao nhiêu giây thì cho phép kiểm tra lại rương cũ
+	TargetKeywords = {
+		"chest",
+		"treasure",
+		"crate",
+		"box",
+		"rương"
+	},
+	HighValueKeywords = {
+		"diamond",
+		"mythic",
+		"legendary",
+		"gold",
+		"royal",
+		"ruby",
+		"emerald",
+		"money",
+		"cash",
+		"beli",
+		"rich",
+		"big",
+		"large",
+		"rare",
+		"3",
+		"2"
+	}
+}
+
+local chestCooldowns = setmetatable({}, { __mode = "k" })
+local cachedChests = {}
+local lastRescanClock = 0
+
+if PlayerGui:FindFirstChild("PHNHUBChestMenu") then
+	PlayerGui.PHNHUBChestMenu:Destroy()
+end
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "PHNHUBChestMenu"
+screenGui.ResetOnSpawn = false
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui.Parent = PlayerGui
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Name = "MainFrame"
+mainFrame.Size = UDim2.new(0, 210, 0, 78)
+mainFrame.Position = UDim2.new(0.04, 0, 0.22, 0)
+mainFrame.BackgroundColor3 = Color3.fromRGB(20, 22, 28)
+mainFrame.BorderSizePixel = 0
+mainFrame.Active = true
+mainFrame.Parent = screenGui
+
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 10)
+corner.Parent = mainFrame
+
+local stroke = Instance.new("UIStroke")
+stroke.Color = Color3.fromRGB(255, 195, 55)
+stroke.Thickness = 1.5
+stroke.Parent = mainFrame
+
+local titleLabel = Instance.new("TextLabel")
+titleLabel.Size = UDim2.new(1, -16, 0, 22)
+titleLabel.Position = UDim2.new(0, 8, 0, 6)
+titleLabel.BackgroundTransparency = 1
+titleLabel.Text = "PHN HUB • VIP MONEY"
+titleLabel.TextColor3 = Color3.fromRGB(255, 215, 90)
+titleLabel.TextSize = 13
+titleLabel.Font = Enum.Font.GothamBold
+titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+titleLabel.Parent = mainFrame
+
+local toggleBtn = Instance.new("TextButton")
+toggleBtn.Size = UDim2.new(1, -16, 0, 34)
+toggleBtn.Position = UDim2.new(0, 8, 0, 36)
+toggleBtn.BackgroundColor3 = Color3.fromRGB(35, 160, 90)
+toggleBtn.Text = "AUTO TP: BẬT"
+toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+toggleBtn.TextSize = 12
+toggleBtn.Font = Enum.Font.GothamBold
+toggleBtn.BorderSizePixel = 0
+toggleBtn.Parent = mainFrame
+
+local btnCorner = Instance.new("UICorner")
+btnCorner.CornerRadius = UDim.new(0, 8)
+btnCorner.Parent = toggleBtn
+
+local function refreshToggleButton()
+	if CONFIG.Enabled then
+		toggleBtn.Text = "AUTO TP: BẬT"
+		toggleBtn.BackgroundColor3 = Color3.fromRGB(35, 160, 90)
+	else
+		toggleBtn.Text = "AUTO TP: TẮT"
+		toggleBtn.BackgroundColor3 = Color3.fromRGB(185, 55, 55)
+	end
+end
+
+toggleBtn.MouseButton1Click:Connect(function()
+	CONFIG.Enabled = not CONFIG.Enabled
+	refreshToggleButton()
+end)
+
+-- Kéo menu mượt trên cả cảm ứng lẫn chuột
+do
+	local dragging = false
+	local dragInput = nil
+	local dragStart = nil
+	local startPos = nil
+
+	local function update(input)
+		local delta = input.Position - dragStart
+		mainFrame.Position = UDim2.new(
+			startPos.X.Scale,
+			startPos.X.Offset + delta.X,
+			startPos.Y.Scale,
+			startPos.Y.Offset + delta.Y
+		)
+	end
+
+	mainFrame.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType.Touch == input.UserInputType then
+			dragging = true
+			dragStart = input.Position
+			startPos = mainFrame.Position
+
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					dragging = false
+				end
+			end)
+		end
+	end)
+
+	mainFrame.InputChanged:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType.Touch == input.UserInputType then
+			dragInput = input
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if input == dragInput and dragging then
+			update(input)
+		end
+	end)
+end
+
+local function getCharacterParts()
+	local char = LocalPlayer.Character
+	if not char then return nil, nil, nil end
+	local hrp = char:FindFirstChild("HumanoidRootPart")
+	local humanoid = char:FindFirstChildOfClass("Humanoid")
+	if not hrp or not humanoid or humanoid.Health <= 0 then
+		return nil, nil, nil
+	end
+	return char, hrp, humanoid
+end
+
+local function getPartInfo(obj)
+	if not obj or not obj.Parent then return nil, nil end
+	if obj:IsA("BasePart") then
+		return obj.CFrame, obj
+	elseif obj:IsA("Model") then
+		if obj.PrimaryPart and obj.PrimaryPart.Parent then
+			return obj.PrimaryPart.CFrame, obj.PrimaryPart
+		end
+		local part = obj:FindFirstChildWhichIsA("BasePart", true)
+		if part and part.Parent then
+			return part.CFrame, part
+		end
+	end
+	return nil, nil
+end
+
+local function isChestCandidateName(name)
+	local lowerName = string.lower(name)
+	for _, kw in ipairs(CONFIG.TargetKeywords) do
+		if string.find(lowerName, string.lower(kw), 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+local function isChestReady(obj)
+	if not obj or not obj.Parent then return false end
+	if not obj:IsA("BasePart") and not obj:IsA("Model") then return false end
+
+	local lastTry = chestCooldowns[obj]
+	if lastTry and (os.clock() - lastTry) < CONFIG.RetryAfter then
+		return false
+	end
+
+	if not isChestCandidateName(obj.Name) then
+		return false
+	end
+
+	local cf, anchorPart = getPartInfo(obj)
+	if cf and anchorPart and anchorPart.Parent then
+		if anchorPart:IsA("BasePart") and anchorPart.Transparency >= 1 then
+			return false
+		end
+		return true
+	end
+
+	return false
+end
+
+local function getChestPriorityScore(obj, anchorPart, dist)
+	local score = 0
+	local fullName = string.lower(obj:GetFullName())
+
+	for idx, kw in ipairs(CONFIG.HighValueKeywords) do
+		if string.find(fullName, string.lower(kw), 1, true) then
+			score += (#CONFIG.HighValueKeywords - idx + 1) * 500
+		end
+	end
+
+	if anchorPart and anchorPart:IsA("BasePart") then
+		local sz = anchorPart.Size
+		local volume = math.clamp(sz.X * sz.Y * sz.Z, 0, 5000)
+		score += volume * 0.25
+	end
+
+	score -= dist * 1.5
+	return score
+end
+
+local function refreshChestCache()
+	local list = {}
+	for _, desc in ipairs(workspace:GetDescendants()) do
+		if (desc:IsA("BasePart") or desc:IsA("Model")) and isChestCandidateName(desc.Name) then
+			table.insert(list, desc)
+		end
+	end
+	cachedChests = list
+	lastRescanClock = os.clock()
+end
+
+local function getSortedChests(fromPos)
+	if #cachedChests == 0 or (os.clock() - lastRescanClock) >= CONFIG.RescanInterval then
+		refreshChestCache()
+	end
+
+	local readyList = {}
+	for _, obj in ipairs(cachedChests) do
+		if isChestReady(obj) then
+			local cf, anchorPart = getPartInfo(obj)
+			if cf then
+				local dist = (cf.Position - fromPos).Magnitude
+				table.insert(readyList, {
+					obj = obj,
+					cf = cf,
+					dist = dist,
+					score = getChestPriorityScore(obj, anchorPart, dist)
+				})
+			end
+		end
+	end
+
+	table.sort(readyList, function(a, b)
+		if a.score == b.score then
+			return a.dist < b.dist
+		end
+		return a.score > b.score
+	end)
+
+	return readyList
+end
+
+local function triggerChestInteractions(chestObj, hrp)
+	if not chestObj or not chestObj.Parent then return end
+
+	for _, desc in ipairs(chestObj:GetDescendants()) do
+		if desc:IsA("ProximityPrompt") then
+			pcall(function()
+				fireproximityprompt(desc)
+			end)
+		elseif desc:IsA("ClickDetector") then
+			pcall(function()
+				fireclickdetector(desc)
+			end)
+		elseif desc:IsA("TouchTransmitter") and hrp and desc.Parent and desc.Parent:IsA("BasePart") then
+			pcall(function()
+				firetouchinterest(hrp, desc.Parent, 0)
+				task.wait(0.04)
+				firetouchinterest(hrp, desc.Parent, 1)
+			end)
+		end
+	end
+end
+
+local function smoothTeleportToChest(char, hrp, humanoid, chestObj)
+	local cf = getPartInfo(chestObj)
+	if not cf then return false end
+
+	local targetPos = cf.Position + Vector3.new(0, CONFIG.TeleportHeightOffset, 0)
+	local startPos = hrp.Position
+	local dist = (targetPos - startPos).Magnitude
+
+	hrp.AssemblyLinearVelocity = Vector3.zero
+	hrp.AssemblyAngularVelocity = Vector3.zero
+
+	if dist > 25 then
+		local jumpPos = targetPos:Lerp(startPos, math.clamp(12 / dist, 0.02, 0.25))
+		local prevPlatformStand = humanoid.PlatformStand
+		humanoid.PlatformStand = true
+
+		local elapsed = 0
+		while elapsed < CONFIG.SmoothArriveTime and CONFIG.Enabled do
+			local latestCF = getPartInfo(chestObj)
+			local finalGoal = (latestCF and latestCF.Position or cf.Position) + Vector3.new(0, CONFIG.TeleportHeightOffset, 0)
+			local alpha = math.clamp(elapsed / CONFIG.SmoothArriveTime, 0, 1)
+			local currentLerpPos = jumpPos:Lerp(finalGoal, alpha)
+
+			hrp.AssemblyLinearVelocity = Vector3.zero
+			hrp.AssemblyAngularVelocity = Vector3.zero
+
+			if char.PrimaryPart then
+				char:PivotTo(CFrame.new(currentLerpPos))
+			else
+				hrp.CFrame = CFrame.new(currentLerpPos)
+			end
+
+			elapsed += RunService.Heartbeat:Wait()
+		end
+
+		if humanoid and humanoid.Parent then
+			humanoid.PlatformStand = prevPlatformStand
+		end
+	end
+
+	local finalCF = getPartInfo(chestObj)
+	local exactGoal = (finalCF and finalCF.Position or cf.Position) + Vector3.new(0, CONFIG.TeleportHeightOffset, 0)
+	hrp.AssemblyLinearVelocity = Vector3.zero
+	hrp.AssemblyAngularVelocity = Vector3.zero
+
+	if char.PrimaryPart then
+		char:PivotTo(CFrame.new(exactGoal))
+	else
+		hrp.CFrame = CFrame.new(exactGoal)
+	end
+
+	triggerChestInteractions(chestObj, hrp)
+	return true
+end
+
+refreshToggleButton()
+
+task.spawn(function()
+	while true do
+		if CONFIG.Enabled then
+			local char, hrp, humanoid = getCharacterParts()
+			if char and hrp and humanoid then
+				local chests = getSortedChests(hrp.Position)
+				for _, entry in ipairs(chests) do
+					if not CONFIG.Enabled then break end
+					local cChar, cHrp, cHum = getCharacterParts()
+					if not cHrp or not cHum then break end
+
+					if isChestReady(entry.obj) then
+						chestCooldowns[entry.obj] = os.clock()
+						smoothTeleportToChest(cChar, cHrp, cHum, entry.obj)
+						task.wait(CONFIG.SettleDelay)
+					end
+				end
+			end
+		end
+		task.wait(0.15)
+	end
+end)
